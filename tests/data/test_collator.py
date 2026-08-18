@@ -13,14 +13,20 @@
 # limitations under the License.
 
 import os
+from types import SimpleNamespace
 
 import pytest
 import torch
 from PIL import Image
 from transformers import AutoConfig, AutoModelForImageTextToText
+from transformers.modeling_flash_attention_utils import _is_packed_sequence, prepare_fa_kwargs_from_position_ids
 
 from llamafactory.data import get_template_and_fix_tokenizer
-from llamafactory.data.collator import MultiModalDataCollatorForSeq2Seq, prepare_4d_attention_mask
+from llamafactory.data.collator import (
+    MultiModalDataCollatorForSeq2Seq,
+    SFTDataCollatorWith4DAttentionMask,
+    prepare_4d_attention_mask,
+)
 from llamafactory.extras.constants import IGNORE_INDEX
 from llamafactory.hparams import get_infer_args
 from llamafactory.model import load_tokenizer
@@ -167,6 +173,29 @@ def test_4d_attention_mask():
     )
     assert list(attention_mask_computed.size()) == [2, 1, 6, 6]
     assert torch.all(attention_mask_computed == attention_mask_expected)
+
+
+def test_batched_neat_packing_for_flash_attention():
+    data_collator = object.__new__(SFTDataCollatorWith4DAttentionMask)
+    data_collator.tokenizer = SimpleNamespace(pad_token_id=128000)
+    data_collator.label_pad_token_id = IGNORE_INDEX
+    features = {
+        "input_ids": torch.tensor([[11, 12, 21, 22, 23, 0], [31, 32, 33, 41, 42, 0]]),
+        "labels": torch.tensor([[11, 12, 21, 22, 23, IGNORE_INDEX], [31, 32, 33, 41, 42, IGNORE_INDEX]]),
+        "attention_mask": torch.tensor([[1, 1, 2, 2, 2, 0], [1, 1, 1, 2, 2, 0]], dtype=torch.int32),
+        "position_ids": torch.tensor([[0, 1, 0, 1, 2, 0], [0, 1, 2, 0, 1, 0]]),
+    }
+
+    data_collator._flatten_packed_features(features)
+    position_ids = features["position_ids"]
+    (cu_seq_lens, _), (max_length, _) = prepare_fa_kwargs_from_position_ids(position_ids)
+
+    assert features["input_ids"].shape == (1, 16)
+    assert cu_seq_lens.tolist() == [0, 2, 5, 8, 10, 16]
+    assert cu_seq_lens.diff().tolist() == [2, 3, 3, 2, 6]
+    assert max_length == 6
+    assert bool(_is_packed_sequence(position_ids, batch_size=1))
+    assert features["labels"][0, -6:].eq(IGNORE_INDEX).all()
 
 
 if __name__ == "__main__":

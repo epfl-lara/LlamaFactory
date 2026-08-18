@@ -249,11 +249,74 @@ class SFTDataCollatorWith4DAttentionMask(MultiModalDataCollatorForSeq2Seq):
     block_diag_attn: bool = False
     attn_implementation: Literal["eager", "sdpa", "flash_attention_2"] = "eager"
     compute_dtype: "torch.dtype" = torch.float32
+    neat_packing: bool = False
+
+    def _flatten_packed_features(self, features: dict[str, Any]) -> None:
+        r"""Flatten a logical batch and trim padding for native FlashAttention varlen packing.
+
+        The flattened token dimension is aligned to eight for accelerator kernels. Any alignment
+        tokens form their own position-id segment and have ignored labels, so they cannot attend
+        to real packed examples or contribute to the loss.
+        """
+        attention_mask = features.get("attention_mask")
+        if not torch.is_tensor(attention_mask) or attention_mask.dim() != 2:
+            raise ValueError("FlashAttention neat packing requires a 2D attention mask.")
+
+        non_padding_mask = attention_mask != 0
+        batch_size, seq_len = attention_mask.shape
+
+        keys_on_seq_dim_1 = {"input_ids", "labels", "attention_mask", "token_type_ids"}
+        for key, value in list(features.items()):
+            if not torch.is_tensor(value):
+                continue
+
+            if key == "position_ids":
+                if value.dim() != 2 or value.shape != (batch_size, seq_len):
+                    raise ValueError("Batched neat packing currently supports text-only 2D position ids.")
+
+                features[key] = value[non_padding_mask].unsqueeze(0)
+            elif key in keys_on_seq_dim_1 and value.dim() == 2 and value.shape == (batch_size, seq_len):
+                features[key] = value[non_padding_mask].unsqueeze(0)
+
+        input_ids = features.get("input_ids")
+        if not torch.is_tensor(input_ids):
+            raise ValueError("FlashAttention neat packing requires input ids.")
+
+        alignment_padding = (-input_ids.size(1)) % 8
+        if alignment_padding == 0:
+            return
+
+        pad_token_id = self.tokenizer.pad_token_id
+        if pad_token_id is None:
+            raise ValueError("Aligned neat packing requires a tokenizer pad token.")
+
+        features["input_ids"] = F.pad(input_ids, (0, alignment_padding), value=pad_token_id)
+        if torch.is_tensor(features.get("labels")):
+            features["labels"] = F.pad(features["labels"], (0, alignment_padding), value=self.label_pad_token_id)
+
+        if torch.is_tensor(features.get("attention_mask")):
+            features["attention_mask"] = F.pad(features["attention_mask"], (0, alignment_padding), value=1)
+
+        if torch.is_tensor(features.get("token_type_ids")):
+            features["token_type_ids"] = F.pad(features["token_type_ids"], (0, alignment_padding), value=0)
+
+        position_ids = features.get("position_ids")
+        if not torch.is_tensor(position_ids):
+            raise ValueError("FlashAttention neat packing requires position ids to preserve sequence boundaries.")
+
+        alignment_position_ids = torch.arange(
+            alignment_padding, dtype=position_ids.dtype, device=position_ids.device
+        ).unsqueeze(0)
+        features["position_ids"] = torch.cat((position_ids, alignment_position_ids), dim=1)
 
     def __call__(self, features: list[dict[str, Any]]) -> dict[str, "torch.Tensor"]:
         features = super().__call__(features)
         if self.block_diag_attn and self.attn_implementation != "flash_attention_2":
             features["attention_mask"] = prepare_4d_attention_mask(features["attention_mask"], self.compute_dtype)
+
+        if self.neat_packing and self.attn_implementation == "flash_attention_2":
+            self._flatten_packed_features(features)
+            features["attention_mask"] = None  # Transformers derives packed boundaries from reset position ids.
 
         for key, value in features.items():  # cast data dtype for paligemma
             if torch.is_tensor(value) and torch.is_floating_point(value):
