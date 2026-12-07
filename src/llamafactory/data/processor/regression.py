@@ -16,6 +16,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import Any
 
+from ...extras.constants import IGNORE_INDEX
 from .processor_utils import DatasetProcessor, greedy_knapsack
 
 
@@ -33,8 +34,12 @@ class RegressionDatasetProcessor(DatasetProcessor):
             if len(response) != 1:
                 raise ValueError(f"A regression example needs one response, its numeric target: {prompt}.")
 
+            target = float(response[0]["content"])
+            if target == IGNORE_INDEX:  # the Trainer leaves such labels out of the loss normalization
+                raise ValueError(f"A regression target cannot be {IGNORE_INDEX}; shift or scale the targets.")
+
             texts.append(prompt[-1]["content"])
-            targets.append(float(response[0]["content"]))
+            targets.append(target)
 
         input_ids = self.tokenizer(texts, truncation=True, max_length=self.data_args.cutoff_len)["input_ids"]
         return {"input_ids": input_ids, "labels": [[target] for target in targets]}
