@@ -18,7 +18,6 @@ from typing import TYPE_CHECKING, Optional
 import numpy as np
 import torch
 import torch.nn.functional as F
-from scipy.stats import spearmanr
 from transformers import Trainer
 from typing_extensions import override
 
@@ -134,6 +133,8 @@ class RegressionTrainer(Trainer):
 
 def compute_regression_metrics(eval_preds: "EvalPrediction") -> dict[str, float]:
     r"""MSE and MAE in the units of the targets, and Pearson and Spearman correlation."""
+    from scipy.stats import spearmanr
+
     preds = np.asarray(eval_preds.predictions, dtype=np.float64).reshape(-1)
     labels = np.asarray(eval_preds.label_ids, dtype=np.float64).reshape(-1)
     error = preds - labels
