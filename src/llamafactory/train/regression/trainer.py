@@ -102,7 +102,10 @@ class RegressionTrainer(Trainer):
             self.optimizer = create_custom_optimizer(self.model, self.args, self.finetuning_args)
 
         if self.optimizer is None:
-            head_lr = self.finetuning_args.regression_head_lr or self.args.learning_rate
+            head_lr = self.finetuning_args.regression_head_lr
+            if head_lr is None:
+                head_lr = self.args.learning_rate
+
             decay_parameters = set(self.get_decay_parameter_names(self.model))
             param_groups = defaultdict(list)
             for name, param in self.model.named_parameters():
