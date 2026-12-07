@@ -33,7 +33,7 @@ if is_pillow_available():
 
 
 if TYPE_CHECKING:
-    from transformers import ProcessorMixin
+    from transformers import PreTrainedTokenizer, ProcessorMixin
 
     from .template import Template
 
@@ -393,3 +393,37 @@ class KTODataCollatorWithPadding(MultiModalDataCollatorForSeq2Seq):
 
         batch["kto_tags"] = torch.tensor(kto_tags)
         return batch
+
+
+@dataclass
+class RegressionDataCollator:
+    r"""Data collator for regression: one numeric target per text.
+
+    Packed rows (they carry `position_ids`) are joined into one sequence whose position ids restart at every
+    text, so FlashAttention-2 treats each text as its own sequence and no token is padding; `last_index` holds
+    the position of each text's last token. Rows of one text each are padded on the right.
+    """
+
+    tokenizer: "PreTrainedTokenizer"
+    pad_to_multiple_of: Optional[int] = 8
+
+    def __call__(self, features: list[dict[str, Any]]) -> dict[str, "torch.Tensor"]:
+        labels = torch.tensor([target for feature in features for target in feature["labels"]], dtype=torch.float32)
+        if "position_ids" in features[0]:
+            input_ids = torch.tensor([[token for feature in features for token in feature["input_ids"]]])
+            position_ids = torch.tensor([[position for feature in features for position in feature["position_ids"]]])
+            starts = torch.nonzero(position_ids[0] == 0).squeeze(-1)
+            last_index = torch.cat((starts[1:], starts.new_tensor([position_ids.size(1)]))) - 1
+            return {"input_ids": input_ids, "position_ids": position_ids, "last_index": last_index, "labels": labels}
+
+        width = max(len(feature["input_ids"]) for feature in features)
+        if self.pad_to_multiple_of is not None:
+            width = -(-width // self.pad_to_multiple_of) * self.pad_to_multiple_of
+
+        input_ids = torch.full((len(features), width), self.tokenizer.pad_token_id, dtype=torch.long)
+        attention_mask = torch.zeros((len(features), width), dtype=torch.long)
+        for row, feature in enumerate(features):
+            input_ids[row, : len(feature["input_ids"])] = torch.tensor(feature["input_ids"])
+            attention_mask[row, : len(feature["input_ids"])] = 1
+
+        return {"input_ids": input_ids, "attention_mask": attention_mask, "labels": labels}

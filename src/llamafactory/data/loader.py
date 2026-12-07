@@ -26,9 +26,11 @@ from .data_utils import get_dataset_module, merge_dataset, read_cloud_json, spli
 from .parser import get_dataset_list
 from .processor import (
     FeedbackDatasetProcessor,
+    PackedRegressionDatasetProcessor,
     PackedSupervisedDatasetProcessor,
     PairwiseDatasetProcessor,
     PretrainDatasetProcessor,
+    RegressionDatasetProcessor,
     SupervisedDatasetProcessor,
     UnsupervisedDatasetProcessor,
 )
@@ -166,7 +168,7 @@ def _get_merged_dataset(
     model_args: "ModelArguments",
     data_args: "DataArguments",
     training_args: "Seq2SeqTrainingArguments",
-    stage: Literal["pt", "sft", "rm", "ppo", "kto"],
+    stage: Literal["pt", "sft", "rm", "ppo", "kto", "regression"],
     return_dict: bool = False,
 ) -> Union["Dataset", "IterableDataset", dict[str, "Dataset"]] | None:
     r"""Return the merged datasets in the standard format."""
@@ -188,11 +190,12 @@ def _get_merged_dataset(
 
 def _get_dataset_processor(
     data_args: "DataArguments",
-    stage: Literal["pt", "sft", "rm", "ppo", "kto"],
+    stage: Literal["pt", "sft", "rm", "ppo", "kto", "regression"],
     template: "Template",
     tokenizer: "PreTrainedTokenizer",
     processor: Optional["ProcessorMixin"],
     do_generate: bool = False,
+    is_eval: bool = False,
 ) -> "DatasetProcessor":
     r"""Return the corresponding dataset processor."""
     if stage == "pt":
@@ -218,6 +221,10 @@ def _get_dataset_processor(
 
     elif stage == "rm":
         dataset_processor_class = PairwiseDatasetProcessor
+    elif stage == "regression":
+        # Evaluation rows hold one text each, so the Trainer can drop the repeated rows of uneven last batches.
+        packed = data_args.packing and not is_eval
+        dataset_processor_class = PackedRegressionDatasetProcessor if packed else RegressionDatasetProcessor
     elif stage == "kto":
         dataset_processor_class = FeedbackDatasetProcessor
     else:
@@ -230,7 +237,7 @@ def _get_preprocessed_dataset(
     dataset: Union["Dataset", "IterableDataset"] | None,
     data_args: "DataArguments",
     training_args: "Seq2SeqTrainingArguments",
-    stage: Literal["pt", "sft", "rm", "ppo", "kto"],
+    stage: Literal["pt", "sft", "rm", "ppo", "kto", "regression"],
     template: "Template",
     tokenizer: "PreTrainedTokenizer",
     processor: Optional["ProcessorMixin"] = None,
@@ -241,7 +248,13 @@ def _get_preprocessed_dataset(
         return None
 
     dataset_processor = _get_dataset_processor(
-        data_args, stage, template, tokenizer, processor, do_generate=(training_args.predict_with_generate and is_eval)
+        data_args,
+        stage,
+        template,
+        tokenizer,
+        processor,
+        do_generate=(training_args.predict_with_generate and is_eval),
+        is_eval=is_eval,
     )
     column_names = list(next(iter(dataset)).keys())
     kwargs = {}
@@ -278,7 +291,7 @@ def get_dataset(
     model_args: "ModelArguments",
     data_args: "DataArguments",
     training_args: "Seq2SeqTrainingArguments",
-    stage: Literal["pt", "sft", "rm", "ppo", "kto"],
+    stage: Literal["pt", "sft", "rm", "ppo", "kto", "regression"],
     tokenizer: "PreTrainedTokenizer",
     processor: Optional["ProcessorMixin"] = None,
 ) -> "DatasetModule":

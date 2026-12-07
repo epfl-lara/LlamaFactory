@@ -401,6 +401,33 @@ class BAdamArgument:
 
 
 @dataclass
+class RegressionArguments:
+    r"""Arguments pertaining to the regression stage."""
+
+    regression_head_hidden: int = field(
+        default=512,
+        metadata={"help": "Width of the hidden layer of the MLP head that maps the embedding to a number."},
+    )
+    regression_head_lr: float | None = field(
+        default=None,
+        metadata={"help": "Learning rate of the new head, which has no weight decay. Defaults to `learning_rate`."},
+    )
+    regression_dropout: float = field(
+        default=0.1,
+        metadata={"help": "Dropout rate in the regression head."},
+    )
+    regression_metadata: str | None = field(
+        default=None,
+        metadata={
+            "help": (
+                "JSON file whose keys are copied into the exported `config.json`, "
+                "e.g. how the targets were scaled. A relative path is read from `dataset_dir`."
+            )
+        },
+    )
+
+
+@dataclass
 class SwanLabArguments:
     use_swanlab: bool = field(
         default=False,
@@ -447,6 +474,7 @@ class FinetuningArguments(
     ApolloArguments,
     GaloreArguments,
     RLHFArguments,
+    RegressionArguments,
     LoraArguments,
     OFTArguments,
     FreezeArguments,
@@ -457,7 +485,7 @@ class FinetuningArguments(
         default=False,
         metadata={"help": "Whether or not to train model in purely bf16 precision (without AMP)."},
     )
-    stage: Literal["pt", "sft", "rm", "ppo", "dpo", "kto"] = field(
+    stage: Literal["pt", "sft", "rm", "ppo", "dpo", "kto", "regression"] = field(
         default="sft",
         metadata={"help": "Which stage will be performed in training."},
     )

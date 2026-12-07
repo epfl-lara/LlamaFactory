@@ -253,8 +253,8 @@ def get_train_args(args: dict[str, Any] | list[str] | None = None) -> _TRAIN_CLS
         if training_args.predict_with_generate:
             raise ValueError("`predict_with_generate` cannot be set as True except SFT.")
 
-        if data_args.neat_packing:
-            raise ValueError("`neat_packing` cannot be set as True except SFT.")
+        if data_args.neat_packing and finetuning_args.stage != "regression":
+            raise ValueError("`neat_packing` cannot be set as True except SFT and regression.")
 
         if data_args.train_on_prompt or data_args.mask_history:
             raise ValueError("`train_on_prompt` or `mask_history` cannot be set as True except SFT.")
@@ -264,6 +264,18 @@ def get_train_args(args: dict[str, Any] | list[str] | None = None) -> _TRAIN_CLS
 
     if finetuning_args.stage in ["rm", "ppo"] and training_args.load_best_model_at_end:
         raise ValueError("RM and PPO stages do not support `load_best_model_at_end`.")
+
+    if finetuning_args.stage == "regression":
+        if data_args.packing and not data_args.neat_packing:
+            raise ValueError(
+                "Regression packs texts only with `neat_packing`, so that they do not attend to each other."
+            )
+
+        if data_args.neat_packing and model_args.flash_attn != "fa2":
+            raise ValueError("Regression with `neat_packing` needs `flash_attn: fa2`.")
+
+        if not training_args.do_train:
+            raise ValueError("The regression stage trains a new head; set `do_train`.")
 
     if finetuning_args.stage == "ppo":
         if not training_args.do_train:
